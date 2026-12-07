@@ -4368,9 +4368,13 @@ async function capturerPlanSection(p, g, blocs, rangs, pps){
    — REDPAR répond « paint-fin » quand il n'y a plus rien : l'onglet se ferme.
    Les réserves ne retiennent plus l'onglet ouvert : elles sont portées au
    sommaire général de l'archive, commune par commune. */
+/* 07/12/2026 (VITIS, envoi 129) : le destinataire est l'onglet ouvreur (REDPAR) OU le cadre parent (VITIS, qui loge PAINT dans
+   un cadre visible pour produire d'office les plans colorisés de section). */
+function destinataireLot(){ return window.opener || (window.parent && window.parent !== window ? window.parent : null); }
 function lotEnvoyer(msg, transfert){
   try{
-    if(window.opener) window.opener.postMessage(msg, S.origineLot || "*", transfert || []);
+    const dest = destinataireLot();
+    if(dest) dest.postMessage(msg, S.origineLot || "*", transfert || []);
   }catch(e){ console.error("lot : envoi vers REDPAR impossible", e); }
 }
 function lotSuivant(delai){
@@ -4379,11 +4383,36 @@ function lotSuivant(delai){
   }, delai == null ? 1500 : delai);
 }
 function lotEchec(message){
-  if(!S.lot || S.lotRendu) return;
+  if(!(S.lot || S.lotPlans) || S.lotRendu) return;
   S.lotRendu = true;
   lotEnvoyer({ type: "paint-echec", message: String(message || "échec non décrit") });
   showHint("Dossier complet (archive) : échec signalé à REDPAR — commune suivante…");
   lotSuivant(3000);
+}
+/* ================== SÉRIE DE PLANS SEULS — 07/12/2026 (VITIS) ==================
+   Demande de JFD : VITIS produit d'office, à la fin de l'analyse, tous les plans colorisés par commune et par section, en A3,
+   à imprimer en couleur. Chaque plan est l'écran de PAINT tel que la chaîne automatique l'a laissé (plan, teinte, tableau),
+   mis sur une page A3 couleur. Une colorisation écartée ou interrompue (captureReserve) part avec le plan, en réserve :
+   VITIS la montre, le plan se reprend alors à la main. */
+async function exporterPlanLot(){
+  if(!S.lotPlans || S.lotRendu) return;
+  if(!S.pdf){ lotEchec("plan cadastral non chargé"); return; }
+  try{
+    const c = buildExportCanvas(null);
+    const {jsPDF} = window.jspdf;
+    const pdf = new jsPDF({orientation: c.width >= c.height ? "landscape" : "portrait", unit: "pt", format: "a3", compress: true});
+    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
+    const m = 20, k = Math.min((pw - 2 * m) / c.width, (ph - 2 * m) / c.height), w = c.width * k, h = c.height * k;
+    const {data} = jpegUnderSize(c, 4.5e6);
+    pdf.addImage(data, "JPEG", (pw - w) / 2, (ph - h) / 2, w, h);
+    const octets = pdf.output("arraybuffer");
+    const q = new URLSearchParams(location.search);
+    S.lotRendu = true;
+    lotEnvoyer({ type: "paint-plan", pdf: octets, reserve: window.captureReserve || null,
+      echelle: q.get("echelle") || "", format: q.get("format") || "" }, [octets]);
+    showHint("Plan transmis — plan suivant…");
+    lotSuivant(800);
+  }catch(err){ console.error("PAINT, plan en série :", err); lotEchec(err && err.message ? err.message : err); }
 }
 async function doExportDocument(){
   const btn = document.getElementById("docbtn");
@@ -5934,6 +5963,8 @@ function preremplirDepuisURL(){
   // l'onglet fermé, clôturait l'archive. Le drapeau doit être connu avant
   // TOUT chemin de lancement.
   S.lot = (p.get("doc") || "") === "1" && (p.get("docauto") || "") === "1" && (p.get("lot") || "") === "1";
+  // 07/12/2026 (VITIS) : série de PLANS SEULS — un plan colorisé par appel, rendu en PDF A3 couleur, sans extraits ni vue aérienne.
+  S.lotPlans = (p.get("lot") || "") === "1" && (p.get("plans") || "") === "1" && !S.lot;
   const commune  = (p.get("commune")  || "").trim();
   const section  = (p.get("section")  || "").trim().toUpperCase();
   const parcelle = (p.get("parcelle") || "").trim();
@@ -7181,6 +7212,8 @@ function preremplirDepuisURL(){
       // ⚠ SUR WINDOW : « const S » n'est pas une propriété window, le parent ne
       // verrait jamais un drapeau posé sur S (leçon du 01/08 au soir).
       window.capturePret = true;
+      // ---- série de plans seuls (VITIS) : le plan colorisé repart en PDF A3, puis la page se recharge pour le suivant.
+      if(S.lotPlans && !S.lotRendu){ setTimeout(() => { exporterPlanLot(); }, 500); }
       // ---- docauto : DÉCLENCHEMENT UNIQUE, à la fin du chemin automatique.
       // Un finally attrape TOUS les return de la chaîne — succès, repli, refus,
       // erreur — c'est ce que veut l'exception du Dossier complet (voir le
@@ -7247,13 +7280,13 @@ function preremplirDepuisURL(){
       preremplirDepuisURL();
     });
     window.addEventListener("message", (e) => {
-      if(!e.data || e.data.type !== "paint-fin" || e.source !== window.opener) return;
+      if(!e.data || e.data.type !== "paint-fin" || e.source !== destinataireLot()) return;
       recu = true;
       setGenStatus("Dossier complet terminé : l'archive se télécharge dans REDPAR. "
         + "Cet onglet se referme.", "ok");
       setTimeout(() => window.close(), 2000);
     });
-    if(window.opener){ try{ window.opener.postMessage({ type: "paint-pret" }, "*"); }catch(e){} }
+    if(destinataireLot()){ try{ destinataireLot().postMessage({ type: "paint-pret" }, "*"); }catch(e){} }
     setGenStatus("En attente des données de REDPAR — lien trop long pour une URL, "
       + "canal postMessage…", "");
     setTimeout(() => { if(!recu) setGenStatus("Données non reçues de REDPAR après 15 s. "
