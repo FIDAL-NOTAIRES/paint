@@ -600,6 +600,7 @@
     <button class="hbtn primary" id="pdfbtn" disabled>⬇ PDF</button>
     <button class="hbtn" id="brutbtn" title="Diagnostic : enregistre le PDF exactement tel que PAINT l'a reçu du service, octet pour octet — la pièce qui manquait à chaque rendu fautif" style="display:none">💾 PDF reçu</button>
     <button class="hbtn primary" id="docbtn" title="Un seul PDF : le plan cadastral colorié puis la vue aérienne" style="display:none">⬇ Document 2 pages</button>
+    <button class="hbtn primary" id="vitisbtn" title="Envoie ce plan, tel qu'il est à l'écran, à VITIS (page A3 en couleur) : il y remplace le plan à reprendre" style="display:none;background:#0E6E6B;border-color:#0E6E6B">✓ Valider le plan pour VITIS</button>
   </div>
 </header>
 
@@ -4394,18 +4395,38 @@ function lotEchec(message){
    à imprimer en couleur. Chaque plan est l'écran de PAINT tel que la chaîne automatique l'a laissé (plan, teinte, tableau),
    mis sur une page A3 couleur. Une colorisation écartée ou interrompue (captureReserve) part avec le plan, en réserve :
    VITIS la montre, le plan se reprend alors à la main. */
+// Page A3 couleur de l'écran (plan, teinte, annotations, tableau) — série de plans et validation à la main (VITIS).
+function planA3Octets(){
+  const c = buildExportCanvas(null);
+  const {jsPDF} = window.jspdf;
+  const pdf = new jsPDF({orientation: c.width >= c.height ? "landscape" : "portrait", unit: "pt", format: "a3", compress: true});
+  const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
+  const m = 20, k = Math.min((pw - 2 * m) / c.width, (ph - 2 * m) / c.height), w = c.width * k, h = c.height * k;
+  const {data} = jpegUnderSize(c, 4.5e6);
+  pdf.addImage(data, "JPEG", (pw - w) / 2, (ph - h) / 2, w, h);
+  return pdf.output("arraybuffer");
+}
+/* 07/12/2026 (VITIS, envoi 132 — JFD : « valider le plan dans PAINT à l'aide d'un bouton supplémentaire ») : un plan ouvert depuis
+   VITIS pour être repris (paramètre vitis=<identifiant>) porte le bouton « Valider le plan pour VITIS » ; le plan tel qu'il est à
+   l'écran, retouché à la main, repart en page A3 couleur vers l'onglet VITIS qui l'a ouvert et y remplace le plan à reprendre. */
+function validerPourVitis(){
+  const id = (new URLSearchParams(location.search)).get("vitis") || "";
+  if(!id || !window.opener){ setStatus("VITIS n'est plus joignable depuis cet onglet : rouvrez le plan depuis l'onglet Plans de VITIS.", "err"); return; }
+  if(!S.pdf){ setStatus("Aucun plan chargé : rien à valider.", "err"); return; }
+  try{
+    const octets = planA3Octets();
+    window.opener.postMessage({ type: "paint-plan-valide", id, pdf: octets }, "*", [octets]);
+    setStatus("Plan validé et transmis à VITIS ✓ — cet onglet se referme.", "ok");
+    document.getElementById("vitisbtn").disabled = true;
+    setTimeout(() => { try{ window.close(); }catch(e){} }, 1800);
+  }catch(err){ console.error("PAINT, validation pour VITIS :", err); setStatus("Validation impossible : " + ((err && err.message) || err), "err"); }
+}
+document.getElementById("vitisbtn").onclick = validerPourVitis;
 async function exporterPlanLot(){
   if(!S.lotPlans || S.lotRendu) return;
   if(!S.pdf){ lotEchec("plan cadastral non chargé"); return; }
   try{
-    const c = buildExportCanvas(null);
-    const {jsPDF} = window.jspdf;
-    const pdf = new jsPDF({orientation: c.width >= c.height ? "landscape" : "portrait", unit: "pt", format: "a3", compress: true});
-    const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
-    const m = 20, k = Math.min((pw - 2 * m) / c.width, (ph - 2 * m) / c.height), w = c.width * k, h = c.height * k;
-    const {data} = jpegUnderSize(c, 4.5e6);
-    pdf.addImage(data, "JPEG", (pw - w) / 2, (ph - h) / 2, w, h);
-    const octets = pdf.output("arraybuffer");
+    const octets = planA3Octets();
     const q = new URLSearchParams(location.search);
     S.lotRendu = true;
     lotEnvoyer({ type: "paint-plan", pdf: octets, reserve: window.captureReserve || null,
@@ -5965,6 +5986,7 @@ function preremplirDepuisURL(){
   S.lot = (p.get("doc") || "") === "1" && (p.get("docauto") || "") === "1" && (p.get("lot") || "") === "1";
   // 07/12/2026 (VITIS) : série de PLANS SEULS — un plan colorisé par appel, rendu en PDF A3 couleur, sans extraits ni vue aérienne.
   S.lotPlans = (p.get("lot") || "") === "1" && (p.get("plans") || "") === "1" && !S.lot;
+  if((p.get("vitis") || "").trim() && window.opener){ const vb = document.getElementById("vitisbtn"); if(vb) vb.style.display = "inline-flex"; }
   const commune  = (p.get("commune")  || "").trim();
   const section  = (p.get("section")  || "").trim().toUpperCase();
   const parcelle = (p.get("parcelle") || "").trim();
