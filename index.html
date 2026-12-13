@@ -557,6 +557,31 @@
 }
 </style>
   <script src="https://connexion-omega.vercel.app/bandeau.js" data-sauf-cadre="histo-sand.vercel.app" defer></script>
+<script>
+/* 13/12/2026 (JFD) — FIDAL Test : ERREURS NOTÉES AU JOURNAL. Chaque erreur affichée par l'outil (et toute
+   erreur imprévue de la page) est signalée à FIDAL Test, qui l'inscrit dans son journal avec le testeur
+   connecté. Le message ne part que vers le lanceur (fidal-apps.vercel.app), et seulement si l'outil a été
+   ouvert par lui (cadre ou onglet à part) ; ouvert directement, l'outil ne signale rien. Le même message
+   n'est signalé qu'une fois par minute. */
+(function () {
+  var LANCEUR = "https://fidal-apps.vercel.app", vus = {};
+  window.signalerErreurTest = function (m) {
+    try {
+      m = String(m == null ? "" : m).replace(/\s+/g, " ").trim().slice(0, 300);
+      if (!m) return;
+      var t = Date.now(); if (vus[m] && vus[m] > t - 60000) return; vus[m] = t;
+      var cible = window.parent !== window ? window.parent : window.opener;
+      if (cible) cible.postMessage({ type: "fidaltest-erreur", message: m }, LANCEUR);
+    } catch (e) {}
+  };
+  window.addEventListener("error", function (e) { if (e && e.message) window.signalerErreurTest("Erreur de la page : " + e.message); });
+  window.addEventListener("unhandledrejection", function (e) {
+    var r = e && e.reason; window.signalerErreurTest("Erreur non traitée : " + ((r && r.message) || r || ""));
+  });
+  var alerteOrigine = window.alert;
+  window.alert = function (x) { window.signalerErreurTest("Alerte : " + x); return alerteOrigine.apply(window, arguments); };
+})();
+</script>
 </head>
 <body>
 <!-- Témoin d'attente des premières secondes. L'écran complet n'est plus dans
@@ -1443,7 +1468,7 @@ let resolvedRefs=null, adrTimer=null;
 const adrNom=()=>document.getElementById("g_adr_nom");
 const adrList=()=>document.getElementById("g_adr_list");
 function adrListClear(){ adrList().innerHTML=""; adrList().classList.remove("show"); }
-function addrMark(state,txt){ const m=document.getElementById("g_addr_mark"); m.textContent=txt||""; m.className = state==="ok"?"ac-ok":(state==="bad"?"ac-bad":""); }
+function addrMark(state,txt){ const m=document.getElementById("g_addr_mark"); m.textContent=txt||""; m.className = state==="ok"?"ac-ok":(state==="bad"?"ac-bad":""); if(state==="bad" && txt && window.signalerErreurTest) window.signalerErreurTest(txt); }
 /* ⚠ LE CHAMP ADRESSE N'EST PLUS JAMAIS DÉSACTIVÉ (16/09/2026). Il l'était tant
    qu'une commune n'avait pas été CHOISIE DANS LA LISTE : taper le nom de la
    commune sans cliquer une proposition laissait le champ grisé, et l'outil
@@ -1474,18 +1499,53 @@ function centroid(geom){
 }
 // Point (lon,lat) → références cadastrales via API Carto IGN (petit carré ~10 m,
 // car le point de l'adresse tombe souvent sur l'axe de la voie, hors parcelle)
-async function parcelleAtPoint(lon,lat){
-  const m=10, dLat=m/111320, dLon=m/(111320*Math.cos(lat*Math.PI/180));
+/* 13/12/2026 (JFD : reprendre dans PAINT les améliorations faites sur HISTO, « ça me paraît pas mal ») :
+   1) rien dans le carré de 10 m → on élargit à 25 m avant de conclure « aucune parcelle » ;
+   2) adresse sans numéro (rue, lieu-dit, commune seule : type BAN autre que « housenumber ») → refusée
+      comme trop imprécise, au lieu de prendre la parcelle la plus proche du milieu de la voie ;
+   3) la parcelle retenue est la plus proche du point MESURÉE AU BORD (0 si le point est dedans), et non
+      plus au centre : une grande parcelle qui longe la rue ne perd plus face à une petite voisine. */
+function anneauxParcelle(g){
+  if(!g) return [];
+  if(g.type==="Polygon") return g.coordinates;
+  if(g.type==="MultiPolygon") return g.coordinates.reduce((a,b)=>a.concat(b),[]);
+  return [];
+}
+function distanceAuBord(geom,lon,lat){   // en mètres, 0 si le point est dans la parcelle
+  const kx=111320*Math.cos(lat*Math.PI/180), ky=111320;
+  const anneaux=anneauxParcelle(geom).map(r=>r.map(q=>[(q[0]-lon)*kx,(q[1]-lat)*ky]));
+  if(!anneaux.length) return Infinity;
+  let dedans=false, dmin=Infinity;
+  for(const r of anneaux){
+    for(let i=0,j=r.length-1;i<r.length;j=i++){
+      const [xi,yi]=r[i], [xj,yj]=r[j];
+      if(((yi>0)!==(yj>0)) && (0 < (xj-xi)*(0-yi)/((yj-yi)||1e-12)+xi)) dedans=!dedans;
+      const dx=xj-xi, dy=yj-yi, l2=dx*dx+dy*dy;
+      const t=l2 ? Math.max(0,Math.min(1,-(xi*dx+yi*dy)/l2)) : 0;
+      const px=xi+t*dx, py=yi+t*dy, d=Math.hypot(px,py);
+      if(d<dmin) dmin=d;
+    }
+  }
+  return dedans ? 0 : dmin;
+}
+async function parcellesDansCarre(lon,lat,m){
+  const dLat=m/111320, dLon=m/(111320*Math.cos(lat*Math.PI/180));
   const poly={type:"Polygon",coordinates:[[
     [lon-dLon,lat-dLat],[lon+dLon,lat-dLat],[lon+dLon,lat+dLat],[lon-dLon,lat+dLat],[lon-dLon,lat-dLat]
   ]]};
   const pr=await fetch("https://apicarto.ign.fr/api/cadastre/parcelle?geom="+encodeURIComponent(JSON.stringify(poly)));
   if(!pr.ok) throw new Error("cadastre IGN indisponible");
   const pj=await pr.json();
-  const feats=(pj.features)||[];
-  if(!feats.length) throw new Error("aucune parcelle à cette adresse");
+  return (pj.features)||[];
+}
+async function parcelleAtPoint(lon,lat,typeAdresse){
+  if(typeAdresse && typeAdresse!=="housenumber")
+    throw new Error("adresse trop imprécise (sans numéro) : précisez le numéro de la voie");
+  let feats=await parcellesDansCarre(lon,lat,10);
+  if(!feats.length) feats=await parcellesDansCarre(lon,lat,25);
+  if(!feats.length) throw new Error("aucune parcelle à moins de 25 m de cette adresse");
   let best=feats[0], bestD=Infinity;
-  for(const f of feats){ const c=centroid(f.geometry); if(!c) continue; const d=(c[0]-lon)*(c[0]-lon)+(c[1]-lat)*(c[1]-lat); if(d<bestD){bestD=d;best=f;} }
+  for(const f of feats){ const d=distanceAuBord(f.geometry,lon,lat); if(d<bestD){bestD=d;best=f;} }
   const p=best.properties||{};
   return { prefixe:(p.com_abs||"000"), section:p.section, parcelle:String(parseInt(p.numero,10)||p.numero) };
 }
@@ -1519,7 +1579,7 @@ function adrRender(list){
       if(!coords){ addrMark("bad","adresse sans coordonnées"); return; }
       addrMark("","Recherche de la parcelle…");
       try{
-        const refs=await parcelleAtPoint(coords[0],coords[1]);
+        const refs=await parcelleAtPoint(coords[0],coords[1],p.type);
         if(!refs.section||!refs.parcelle) throw new Error("parcelle non identifiée");
         resolvedRefs=refs;
         addrMark("ok","✓ Parcelle "+(refs.section||"").toUpperCase()+" "+refs.parcelle+" (préfixe "+refs.prefixe+")");
@@ -1564,7 +1624,7 @@ async function resolveDictation(q){
     adrNom().value=p.label||q;
     const coords=f.geometry&&f.geometry.coordinates;
     if(!coords) throw new Error("adresse sans coordonnées");
-    const refs=await parcelleAtPoint(coords[0],coords[1]);
+    const refs=await parcelleAtPoint(coords[0],coords[1],p.type);
     if(!refs.section||!refs.parcelle) throw new Error("parcelle non identifiée");
     resolvedRefs=refs;
     addrMark("ok","✓ Parcelle "+(refs.section||"").toUpperCase()+" "+refs.parcelle+" (préfixe "+refs.prefixe+")");
