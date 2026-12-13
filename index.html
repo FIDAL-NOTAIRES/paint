@@ -822,7 +822,7 @@
             <div class="gen-grid">
               <label style="grid-column:1/-1">Adresse
                 <div class="ac-wrap" id="g_adr_wrap">
-                  <input id="g_adr_nom" placeholder="Ex. 65 Rue de Paris, Lille" autocomplete="off">
+                  <input id="g_adr_nom" placeholder="Ex. 65 Rue Pierre Mauroy, 59800 Lille" autocomplete="off">
                   <div class="ac-list" id="g_adr_list"></div>
                 </div>
                 <div id="g_addr_mark" style="font-size:11px;margin-top:2px"></div>
@@ -1477,12 +1477,12 @@ function addrMark(state,txt){ const m=document.getElementById("g_addr_mark"); m.
    France et la commune est déduite de l'adresse choisie. */
 function enableAddr(){
   const i=adrNom(); i.disabled=false;
-  i.placeholder = "Ex. 65 Rue de Paris, Lille";
+  i.placeholder = "Ex. 65 Rue Pierre Mauroy, 59800 Lille";
 }
 function disableAddr(){
   // Ne verrouille plus rien : remet seulement le champ à un état neutre.
   const i=adrNom(); i.disabled=false;
-  i.placeholder="Ex. 65 Rue de Paris, Lille";
+  i.placeholder="Ex. 65 Rue Pierre Mauroy, 59800 Lille";
   resolvedRefs=null; addrMark("",""); adrListClear();
   if(typeof recog!=="undefined" && recog && recActive){ try{recog.stop();}catch(e){} }
 }
