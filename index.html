@@ -1547,7 +1547,41 @@ async function parcelleAtPoint(lon,lat,typeAdresse){
   let best=feats[0], bestD=Infinity;
   for(const f of feats){ const d=distanceAuBord(f.geometry,lon,lat); if(d<bestD){bestD=d;best=f;} }
   const p=best.properties||{};
-  return { prefixe:(p.com_abs||"000"), section:p.section, parcelle:String(parseInt(p.numero,10)||p.numero) };
+  return { prefixe:(p.com_abs||"000"), section:p.section, parcelle:String(parseInt(p.numero,10)||p.numero),
+           geom:best.geometry||null, contenance:(p.contenance!=null?p.contenance:null) };
+}
+/* 14/12/2026 (JFD : « pour le test la parcelle se colorise pas ») — COLORISATION AUTOMATIQUE DEPUIS L'ADRESSE.
+   La voie Adresse ne faisait que charger l'extrait : il fallait cliquer soi-même dans la parcelle.
+   Le contour IGN de la parcelle trouvée est maintenant projeté (même calcul que HISTO et REDPAR) et PAINT
+   se relance sur le contrat d'URL éprouvé (poly, pt, dim, surface, auto=1) : extrait + colorisation
+   par polygone projeté. Sans contour, on retombe sur l'ancien chemin (extrait seul, coloriage à la main). */
+const EMPRISES_ADR_1000 = { "A4|portrait":[195.5,211.0], "A4|paysage":[210.7,197.0], "A3|portrait":[281.5,301.0], "A3|paysage":[316.0,283.0] };
+function echelleAdresse(w, h){
+  for(const e of [1000,1250,1500,2000,2500]) for(const f of ["A4|portrait","A4|paysage","A3|portrait","A3|paysage"]){
+    const [ew,eh]=EMPRISES_ADR_1000[f];
+    if(w*1.10 <= ew*e/1000 && h*1.10 <= eh*e/1000) return { echelle:String(e), format:f };
+  }
+  return { echelle:"2500", format:"A3|paysage" };
+}
+function lienAutoAdresse(){
+  const r=resolvedRefs, c=selectedCommune;
+  if(!r || !c || !r.geom) return null;
+  const anneauxLL = r.geom.type==="Polygon" ? [r.geom.coordinates[0]]
+    : r.geom.type==="MultiPolygon" ? r.geom.coordinates.map(pg=>pg[0]) : [];
+  if(!anneauxLL.length || !anneauxLL[0].length) return null;
+  const zz=Math.min(50, Math.max(42, Math.round(anneauxLL[0][0][1])));
+  const anneaux=anneauxLL.map(a=>a.map(([lo,la])=>projeterCC(lo,la,zz)));
+  const pts=anneaux.flat(), xs=pts.map(q=>q[0]), ys=pts.map(q=>q[1]);
+  const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  const w=Math.round((x1-x0)*10)/10, h=Math.round((y1-y0)*10)/10, ef=echelleAdresse(w,h);
+  const cx=((x0+x1)/2).toFixed(1), cy=((y0+y1)/2).toFixed(1);
+  const sec=String(r.section||"").toUpperCase(), num=String(r.parcelle||"").replace(/^0+/,"");
+  const q=new URLSearchParams({ commune:c.code, nomCommune:c.nom||"", prefixe:r.prefixe||"000", section:sec,
+    parcelle:num.padStart(4,"0"), echelle:ef.echelle, format:ef.format, x:cx, y:cy, pt:cx+","+cy, dim:w+"x"+h,
+    poly:anneaux.map(a=>a.map(q=>q[0].toFixed(2)+","+q[1].toFixed(2)).join(";")).join("~"),
+    tab:sec+","+num+","+(r.contenance!=null ? r.contenance+" m²" : ""), auto:"1" });
+  if(r.contenance!=null) q.set("surface", String(r.contenance));
+  return location.pathname + "?" + q.toString();
 }
 async function adrSearch(q){
   try{
@@ -1731,7 +1765,11 @@ async function generateExtrait(mode){
     setGenStatus("Échec : "+err.message+".","err");
   }finally{ b1.disabled=false; b2.disabled=false; }
 }
-document.getElementById("genrun_adr").onclick=()=>generateExtrait("adresse");
+document.getElementById("genrun_adr").onclick=()=>{
+  let lien=null; try{ lien=lienAutoAdresse(); }catch(e){ lien=null; }
+  if(lien){ setGenStatus("Extrait et colorisation automatique de la parcelle…",""); location.href=lien; return; }
+  generateExtrait("adresse");      // repli : extrait seul, la parcelle se colorie au clic (outil Remplir)
+};
 document.getElementById("genrun_ref").onclick=()=>generateExtrait("ref");
 /* Bascule des volets. volet() est aussi appelée par le préremplissage d'URL :
    sans cela un lien REDPAR remplirait des champs restés invisibles. */
